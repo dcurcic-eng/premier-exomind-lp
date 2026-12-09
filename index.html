@@ -1304,7 +1304,7 @@ html:has(.mnav.is-open) .hdr { background: var(--navy); }
     <a class="offer__call ulink" href="tel:+16025573301" data-reveal="fade"><svg class="ic" aria-hidden="true"><use href="#i-phone20"/></svg>Prefer to talk? Call or text <span class="nowrap">(602) 557-3301</span></a>
   </div>
 
-  <form class="form lead-form" novalidate data-endpoint="" data-form="offer" data-reveal="flip">
+  <form class="form lead-form" novalidate data-form="offer" data-reveal="flip">
     <h2>Claim Your Free Consult</h2>
     <div class="form__row">
       <div class="field"><label for="o-first">First Name</label><input id="o-first" name="first_name" autocomplete="given-name" placeholder="First name" required><span class="err">Please add your first name.</span></div>
@@ -1464,12 +1464,29 @@ html:has(.mnav.is-open) .hdr { background: var(--navy); }
     });
   });
 
-  /* Lead forms. Set data-endpoint on a form to your CRM webhook. */
-  const utm = Object.fromEntries([...new URLSearchParams(location.search)].filter(([k]) => /^(utm_|gclid|fbclid)/.test(k)));
+  /* Lead forms: post to the AEVA contacts API (form 679) */
+  const LEAD_API = "https://api.aevadigital.com/api/v1/contacts/add_contact_from_form/";
+  const LEAD_ORG = "0f38b5c6-b03a-4e6c-8246-3426525d3782";
+  const LEAD_FORM_ID = "679";
+  const emailRe = /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/;
+  const trackingMap = { gclid: "google", wbraid: "google", gbraid: "google", fbclid: "meta", ttclid: "tiktok" };
+  let trackingParam = "", adSource = "other";
+  {
+    const qs = new URLSearchParams(location.search);
+    for (const [param, source] of Object.entries(trackingMap)) {
+      const val = qs.get(param);
+      if (val) { trackingParam = val; adSource = source; break; }
+    }
+  }
   let quizAnswers = null;
   $$(".lead-form").forEach((form) => {
+    const emailEl = $('input[type="email"]', form);
+    emailEl.addEventListener("input", () => emailEl.setCustomValidity(""));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (form.classList.contains("is-busy")) return;
+      const val = (n) => (form.elements[n]?.value || "").trim();
+      emailEl.setCustomValidity(emailRe.test(val("email")) ? "" : "Please enter a valid email.");
       const fields = $$("input[required]", form);
       const bad = fields.find((f) => !f.checkValidity());
       if (bad) {
@@ -1478,24 +1495,34 @@ html:has(.mnav.is-open) .hdr { background: var(--navy); }
         bad.focus();
         return;
       }
-      const data = Object.fromEntries(new FormData(form));
-      Object.assign(data, { source: "ExoMind LP", form: form.dataset.form, page: location.href, quiz: quizAnswers }, utm);
+      const phone = val("phone").replace(/\D/g, "").slice(-10);
+      const fd = new FormData();
+      fd.append("first_name", val("first_name"));
+      fd.append("last_name", val("last_name"));
+      fd.append("phone", `+1${phone}`);
+      fd.append("email", val("email"));
+      fd.append("checkbox", "");
+      fd.append("organization", LEAD_ORG);
+      fd.append("form", LEAD_FORM_ID);
+      fd.append("message", val("message"));
+      fd.append("form_location", location.href);
+      fd.append("tracking_param", trackingParam);
+      fd.append("ad_source", adSource);
+      const errP = $(".form__error", form);
+      if (errP) errP.textContent = "";
       form.classList.add("is-busy");
       try {
-        const endpoint = form.dataset.endpoint;
-        if (endpoint) {
-          const res = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
-          if (!res.ok) throw new Error(res.status);
-        } else {
-          console.warn("[lead-form] No data-endpoint set. Submission was not sent anywhere.", data);
-        }
+        const res = await fetch(LEAD_API, { method: "POST", body: fd });
+        if (!res.ok) throw new Error((await res.text().catch(() => res.statusText)) || "Server error");
         form.classList.add("is-done");
         const done = $(".form__done", form);
         done.focus({ preventScroll: true });
         if (hasGsap && !reduce.matches) gsap.from(done, { autoAlpha: 0, y: "1.6em", duration: 0.25, ease: "power2.out" });
-        window.dataLayer && window.dataLayer.push({ event: "form_submission", form: form.dataset.form });
+        window.dataLayer = window.dataLayer || [];
+        window.dataLayer.push({ event: "form-success" });
       } catch (err) {
-        alertBox(form, "Something went wrong. Please call or text (602) 557-3301.");
+        console.error(err);
+        alertBox(form, "Submission failed. Please try again or call or text (602) 557-3301.");
       } finally {
         form.classList.remove("is-busy");
       }
